@@ -4,13 +4,12 @@ import { Footer } from './Footer';
 import { CartDrawer } from '../ui/CartDrawer';
 import { useProducts } from '../../contexts/ProductsContext';
 
-// Routes that actually render product data and therefore need to be gated
-// on the products fetch (loading / error / empty-result states). Every
-// other route (auth, admin, static/legal pages, etc.) should render
-// immediately regardless of the catalog's fetch state.
+// Routes that are all about product data and therefore wait for the products
+// fetch (loading / error / empty-result states). Every other route (home, auth,
+// admin, static/legal pages, etc.) renders immediately; the home page shows its
+// product grid only once the catalog has loaded.
 const routeNeedsProductData = (pathname: string): boolean => {
   return (
-    pathname === '/' ||
     pathname === '/catalog' ||
     pathname.startsWith('/catalog/') ||
     pathname === '/checkout'
