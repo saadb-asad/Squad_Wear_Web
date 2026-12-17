@@ -2,12 +2,18 @@ name = "squadgear-api"
 main = "src/index.ts"
 compatibility_date = "2024-09-03"
 
+# Wrangler turns the workers.dev address off when routes are set. The frontend still uses it,
+# so keep it on until the frontend points at api.squadattire.com.
+workers_dev = true
+
+# Top-level keys must come before any [table], or TOML reads them as part of it.
+# A custom domain is a bare hostname: no path or wildcard.
+routes = [
+  { pattern = "api.squadattire.com", custom_domain = true }
+]
+
 [vars]
 ENVIRONMENT = "production"
-
-routes = [
-  { pattern = "api.squadattire.com/*", custom_domain = true }
-]
 
 [[d1_databases]]
 binding = "DB"
