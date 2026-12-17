@@ -18,11 +18,16 @@ export const ProductsProvider: React.FC<{ children: ReactNode }> = ({ children }
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-    const isPreview = window.location.search.includes('preview=true') || isLocalhost;
-    const endpoint = isPreview ? `${API_BASE_URL}/api/products/preview` : `${API_BASE_URL}/api/products`;
+    // Drafts are only visible to a signed-in admin viewing with ?preview=true.
+    const adminToken = (() => { try { return localStorage.getItem('squadwear_token'); } catch { return null; } })();
+    const wantsPreview = window.location.search.includes('preview=true') && !!adminToken;
+    const publicEndpoint = `${API_BASE_URL}/api/products`;
+    const load = wantsPreview
+      ? fetch(`${publicEndpoint}/preview`, { headers: { Authorization: `Bearer ${adminToken}` } })
+          .then(res => (res.ok ? res : fetch(publicEndpoint)))
+      : fetch(publicEndpoint);
 
-    fetch(endpoint)
+    load
       .then(res => {
         if (!res.ok) throw new Error('Failed to load products');
         return res.json();

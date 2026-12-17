@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { useCart } from '../../contexts/CartContext';
 import { useProducts } from '../../contexts/ProductsContext';
+import type { Product } from '../../data/mockData';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
 import { ProductCard } from '../../components/ui/ProductCard';
@@ -10,11 +11,29 @@ import { formatPrice } from '../../utils/format';
 export const ProductPage = () => {
   const { id } = useParams<{ id: string }>();
   const { products } = useProducts();
-  const product = products.find(p => p.id === id) || products[0]; // fallback to first product if not found
+  const product = products.find(p => p.id === id);
+
+  if (!product) {
+    return (
+      <main className="w-full max-w-max-width mx-auto px-margin-desktop py-24 text-center space-y-6">
+        <h1 className="font-headline-lg text-headline-lg text-on-surface">Product not found</h1>
+        <p className="text-on-surface-variant">We couldn't find that product. It may have been removed.</p>
+        <Link to="/catalog" className="inline-block border border-outline rounded-xl px-8 py-3 font-label-md text-label-md text-secondary hover:bg-secondary hover:text-on-secondary transition-all">
+          Back to catalog
+        </Link>
+      </main>
+    );
+  }
+
+  return <ProductDetail key={product.id} product={product} />;
+};
+
+const ProductDetail = ({ product }: { product: Product }) => {
+  const { products } = useProducts();
   const { addToCart } = useCart();
   
-  const [selectedSize, setSelectedSize] = useState<string>(product.sizes[0]);
-  const [selectedColor, setSelectedColor] = useState<string>(product.colors[0].name);
+  const [selectedSize, setSelectedSize] = useState<string>(product.sizes[0] ?? '');
+  const [selectedColor, setSelectedColor] = useState<string>(product.colors[0]?.name ?? '');
 
   // Get some recommendations excluding the current product
   const recommendations = products.filter(p => p.id !== product.id).slice(0, 4);
@@ -24,7 +43,8 @@ export const ProductPage = () => {
       productId: product.id,
       name: product.name,
       price: product.price,
-      quantity: 1
+      quantity: 1,
+      size: selectedSize || undefined
     });
   };
 

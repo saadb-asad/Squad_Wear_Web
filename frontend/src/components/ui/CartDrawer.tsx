@@ -1,5 +1,5 @@
 import { Link, useNavigate } from 'react-router-dom';
-import { useCart } from '../../contexts/CartContext';
+import { useCart, cartKey } from '../../contexts/CartContext';
 import { useProducts } from '../../contexts/ProductsContext';
 import { FREE_SHIPPING_THRESHOLD } from '../../config';
 import { Button } from './Button';
@@ -36,7 +36,7 @@ export const CartDrawer = () => {
         <div className="border-b border-outline bg-surface-container-low px-6 py-3.5">
           {remaining > 0 ? (
             <p className="font-sans text-xs text-on-surface-variant">
-              Add <span className="font-bold text-on-surface">${remaining.toFixed(2)}</span> more for FREE shipping
+              Add <span className="font-bold text-on-surface">{formatPrice(remaining)}</span> more for FREE shipping
             </p>
           ) : (
             <p className="font-heading text-xs font-bold uppercase tracking-wider text-on-surface flex items-center gap-1">
@@ -71,7 +71,7 @@ export const CartDrawer = () => {
               {items.map(item => {
                 const product = products.find(p => p.id === item.productId);
                 return (
-                  <li key={item.productId} className="flex gap-4 py-4 first:pt-0 last:pb-0">
+                  <li key={cartKey(item)} className="flex gap-4 py-4 first:pt-0 last:pb-0">
                     <img
                       src={product?.image}
                       alt={item.name}
@@ -86,17 +86,18 @@ export const CartDrawer = () => {
                             {product?.category}
                           </span>
                           <span className="font-heading text-xs font-semibold uppercase tracking-wider text-on-surface">{item.name}</span>
+                          {item.size && <span className="font-sans text-[11px] text-on-surface-variant block">Size: {item.size}</span>}
                         </div>
                         <span className="font-sans text-xs font-medium text-on-surface">{formatPrice(item.price * item.quantity)}</span>
                       </div>
                       <div className="flex items-center justify-between mt-2">
                         <div className="flex items-center border border-outline rounded-lg text-xs overflow-hidden">
-                          <button onClick={() => updateQuantity(item.productId, item.quantity - 1)} aria-label="Decrease quantity" className="px-2 py-1 hover:bg-surface-container-low">-</button>
+                          <button onClick={() => updateQuantity(cartKey(item), item.quantity - 1)} aria-label="Decrease quantity" className="px-2 py-1 hover:bg-surface-container-low">-</button>
                           <span className="px-3 font-sans text-xs font-medium">{item.quantity}</span>
-                          <button onClick={() => updateQuantity(item.productId, item.quantity + 1)} aria-label="Increase quantity" className="px-2 py-1 hover:bg-surface-container-low">+</button>
+                          <button onClick={() => updateQuantity(cartKey(item), item.quantity + 1)} aria-label="Increase quantity" className="px-2 py-1 hover:bg-surface-container-low">+</button>
                         </div>
                         <button
-                          onClick={() => removeFromCart(item.productId)}
+                          onClick={() => removeFromCart(cartKey(item))}
                           className="font-heading text-[10px] uppercase tracking-widest text-on-surface-variant hover:text-on-surface underline"
                         >
                           Remove

@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
 export interface CartItem {
@@ -6,13 +6,28 @@ export interface CartItem {
   name: string;
   price: number;
   quantity: number;
+  size?: string;
 }
+
+// One cart line per product and size.
+export const cartKey = (item: Pick<CartItem, 'productId' | 'size'>) => `${item.productId}|${item.size ?? ''}`;
+
+const STORAGE_KEY = 'squadwear_cart';
+
+const loadCart = (): CartItem[] => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
 
 interface CartContextType {
   items: CartItem[];
   addToCart: (item: CartItem) => void;
-  removeFromCart: (productId: string) => void;
-  updateQuantity: (productId: string, quantity: number) => void;
+  removeFromCart: (key: string) => void;
+  updateQuantity: (key: string, quantity: number) => void;
   clearCart: () => void;
   total: number;
   isDrawerOpen: boolean;
@@ -23,30 +38,38 @@ interface CartContextType {
 const CartContext = createContext<CartContextType | undefined>(undefined);
 
 export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [items, setItems] = useState<CartItem[]>([]);
+  const [items, setItems] = useState<CartItem[]>(loadCart);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+    } catch {
+      // storage unavailable (private mode): the cart still works for this visit
+    }
+  }, [items]);
 
   const addToCart = (newItem: CartItem) => {
     setItems(prev => {
-      const existing = prev.find(i => i.productId === newItem.productId);
+      const existing = prev.find(i => cartKey(i) === cartKey(newItem));
       if (existing) {
-        return prev.map(i => i.productId === newItem.productId ? { ...i, quantity: i.quantity + newItem.quantity } : i);
+        return prev.map(i => cartKey(i) === cartKey(newItem) ? { ...i, quantity: i.quantity + newItem.quantity } : i);
       }
       return [...prev, newItem];
     });
     setIsDrawerOpen(true);
   };
 
-  const removeFromCart = (productId: string) => {
-    setItems(prev => prev.filter(i => i.productId !== productId));
+  const removeFromCart = (key: string) => {
+    setItems(prev => prev.filter(i => cartKey(i) !== key));
   };
 
-  const updateQuantity = (productId: string, quantity: number) => {
+  const updateQuantity = (key: string, quantity: number) => {
     if (quantity <= 0) {
-      removeFromCart(productId);
+      removeFromCart(key);
       return;
     }
-    setItems(prev => prev.map(i => i.productId === productId ? { ...i, quantity } : i));
+    setItems(prev => prev.map(i => cartKey(i) === key ? { ...i, quantity } : i));
   };
 
   const clearCart = () => setItems([]);

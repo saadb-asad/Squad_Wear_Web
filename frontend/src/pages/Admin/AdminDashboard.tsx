@@ -1,17 +1,18 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { useAuth } from '../../contexts/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { Search } from 'lucide-react';
 import { API_BASE_URL } from '../../config';
+import { formatPrice } from '../../utils/format';
 import { Line } from 'react-chartjs-2'; // Chart.js line chart
 import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend } from 'chart.js';
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend);
 
 
 // --- Mock Data ---
-type OrderStatus = 'pending' | 'paid' | 'processing' | 'shipped' | 'delivered';
+type OrderStatus = 'pending' | 'paid' | 'processing' | 'shipped' | 'delivered' | 'cancelled';
 
 interface OrderItem {
   id: string;
@@ -51,73 +52,40 @@ export const AdminDashboard = () => {
     }
   }, [isAuthenticated, isLoading, user, navigate]);
 
-  // Fetch initial orders and connect to WebSocket
-  useEffect(() => {
+  // Load orders now and refresh them every few seconds, so new orders and status changes show up.
+  const [knownStatuses] = useState(() => new Map<string, OrderStatus>());
+  const loadOrders = useCallback(async () => {
     if (!token) return;
-
-    // 1. Fetch initial data
-    fetch(`${API_BASE_URL}/api/orders`, {
-      headers: {
-        'Authorization': `Bearer ${token}`
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/orders`, { headers: { 'Authorization': `Bearer ${token}` } });
+      if (!res.ok) throw new Error('Failed to fetch orders');
+      const data: Order[] = await res.json();
+      // An order that just became cancelled raises a notice (not on the very first load).
+      const fresh = knownStatuses.size > 0
+        ? data.filter(o => o.status === 'cancelled' && knownStatuses.has(o.id) && knownStatuses.get(o.id) !== 'cancelled')
+        : [];
+      knownStatuses.clear();
+      data.forEach(o => knownStatuses.set(o.id, o.status));
+      if (fresh.length > 0) {
+        setCancellationNotices(prev => [
+          ...fresh.map(o => ({ orderId: o.id, customer: o.customerName || 'Unknown', timestamp: new Date().toISOString() })),
+          ...prev.filter(n => !fresh.some(o => o.id === n.orderId)),
+        ].slice(0, 20));
       }
-    })
-      .then(res => {
-        if (!res.ok) throw new Error("Failed to fetch orders");
-        return res.json();
-      })
-      .then(data => setOrders(data))
-      .catch(err => console.error("Error fetching orders:", err));
-
-    // 2. Connect to WebSocket
-    const wsProtocol = API_BASE_URL.startsWith('https') ? 'wss' : 'ws';
-    const wsHost = API_BASE_URL.replace(/^https?:\/\//, '');
-    const ws = new WebSocket(`${wsProtocol}://${wsHost}/ws/admin`);
-    
-    ws.onopen = () => {
+      setOrders(data);
+      setSelectedOrder(current => (current ? data.find(o => o.id === current.id) ?? current : current));
       setIsOnline(true);
-      console.log('Connected to backend WebSocket');
-    };
-
-    ws.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      if (data.type === 'ORDER_UPDATED') {
-        console.log(`[WebSocket] Order ${data.order_id} updated to ${data.status}`);
-        setOrders(currentOrders => 
-          currentOrders.map(o => 
-            o.id === data.order_id ? { ...o, status: data.status as OrderStatus } : o
-          )
-        );
-        setSelectedOrder(current => 
-          (current && current.id === data.order_id) ? { ...current, status: data.status as OrderStatus } : current
-        );
-      } else if (data.type === 'ORDER_CANCELLED') {
-        console.log(`[WebSocket] Order ${data.order_id} cancelled`);
-        setCancellationNotices(prev => [{
-          orderId: data.order_id,
-          customer: data.customer || 'Unknown',
-          timestamp: data.timestamp || new Date().toISOString()
-        }, ...prev.filter(n => n.orderId !== data.order_id)].slice(0, 20));
-        // Update order status in list
-        setOrders(currentOrders => 
-          currentOrders.map(o => 
-            o.id === data.order_id ? { ...o, status: 'cancelled' as OrderStatus } : o
-          )
-        );
-        setSelectedOrder(current => 
-          (current && current.id === data.order_id) ? { ...current, status: 'cancelled' as OrderStatus } : current
-        );
-      }
-    };
-
-    ws.onclose = () => {
+    } catch (err) {
+      console.error('Error fetching orders:', err);
       setIsOnline(false);
-      console.log('Disconnected from backend WebSocket');
-    };
+    }
+  }, [token, knownStatuses]);
 
-    return () => {
-      ws.close();
-    };
-  }, [token]);
+  useEffect(() => {
+    loadOrders();
+    const timer = setInterval(loadOrders, 5000);
+    return () => clearInterval(timer);
+  }, [loadOrders]);
 
   // Fetch weekly and monthly sales data for charts
   useEffect(() => {
@@ -141,13 +109,14 @@ export const AdminDashboard = () => {
 
   const updateOrderStatus = async (orderId: string, newStatus: OrderStatus) => {
     try {
-      await fetch(`${API_BASE_URL}/api/orders/${orderId}/status?status=${newStatus}`, {
+      const res = await fetch(`${API_BASE_URL}/api/orders/${orderId}/status?status=${newStatus}`, {
         method: 'PUT',
         headers: {
           'Authorization': `Bearer ${token}`
         }
       });
-      // We don't manually update state here because the WebSocket will broadcast the change back to us!
+      if (!res.ok) throw new Error(`Status change rejected (${res.status})`);
+      await loadOrders();
     } catch (err) {
       console.error("Failed to update status:", err);
     }
@@ -180,14 +149,14 @@ export const AdminDashboard = () => {
     
     doc.text(`Total Orders: ${orders.length}`, 14, 40);
     doc.text(`Completed Orders: ${completedOrders}`, 14, 46);
-    doc.text(`Total Revenue: $${totalRevenue.toFixed(2)}`, 14, 52);
+    doc.text(`Total Revenue: ${formatPrice(totalRevenue)}`, 14, 52);
 
     const tableData = orders.map(order => [
       order.id,
       order.customerName,
       new Date(order.date).toLocaleDateString(),
       order.status.toUpperCase(),
-      `$${order.totalAmount.toFixed(2)}`
+      formatPrice(order.totalAmount)
     ]);
 
     autoTable(doc, {
@@ -210,14 +179,14 @@ export const AdminDashboard = () => {
       doc.text(`Date: ${new Date(order.date).toLocaleString()}`, 14, 36);
       doc.text(`Status: ${order.status}`, 14, 44);
       doc.text('Items:', 14, 52);
-      const tableRows = order.items.map(item => [item.productName, item.quantity.toString(), `$${(item.price * item.quantity).toFixed(2)}`]);
+      const tableRows = order.items.map(item => [item.productName, item.quantity.toString(), formatPrice(item.price * item.quantity)]);
       autoTable(doc, {
         startY: 58,
         head: [['Product', 'Qty', 'Total']],
         body: tableRows,
         theme: 'grid',
       });
-      doc.text(`Total Amount: $${order.totalAmount.toFixed(2)}`, 14, (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 10 : 120);
+      doc.text(`Total Amount: ${formatPrice(order.totalAmount)}`, 14, (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 10 : 120);
       doc.save(`Order_${order.id}.pdf`);
     };
 
@@ -321,7 +290,7 @@ export const AdminDashboard = () => {
                   </span>
                 </div>
                 <div className="font-headline-md text-on-surface">
-                  ${order.totalAmount.toFixed(2)}
+                  {formatPrice(order.totalAmount)}
                 </div>
               </div>
               
@@ -361,14 +330,14 @@ export const AdminDashboard = () => {
                       </div>
                       <div className="font-body-md text-on-surface">{item.productName}</div>
                     </div>
-                    <div className="font-headline-md text-on-surface text-lg">${(item.price * item.quantity).toFixed(2)}</div>
+                    <div className="font-headline-md text-on-surface text-lg">{formatPrice(item.price * item.quantity)}</div>
                   </div>
                 ))}
               </div>
 
               <div className="flex justify-between items-center pt-4 border-t border-outline-variant/30">
                 <span className="font-headline-md text-headline-md text-on-surface">Total</span>
-                <span className="font-headline-lg text-headline-lg text-on-surface font-bold">${selectedOrder.totalAmount.toFixed(2)}</span>
+                <span className="font-headline-lg text-headline-lg text-on-surface font-bold">{formatPrice(selectedOrder.totalAmount)}</span>
               </div>
 
               <div className="flex flex-col gap-3">
@@ -386,7 +355,25 @@ export const AdminDashboard = () => {
                    </button>
                 )}
 
-                {(selectedOrder.status === 'pending' || selectedOrder.status === 'delivered') && (
+                {selectedOrder.status === 'shipped' && (
+                   <button className="neo-extruded-sm neo-interactive w-full py-4 rounded-xl bg-on-surface text-surface font-label-md font-bold" onClick={() => updateOrderStatus(selectedOrder.id, 'delivered')}>
+                     Mark as Delivered
+                   </button>
+                )}
+
+                {selectedOrder.status === 'pending' && (
+                   <button className="neo-extruded-sm neo-interactive w-full py-4 rounded-xl bg-on-surface text-surface font-label-md font-bold" onClick={() => updateOrderStatus(selectedOrder.id, 'processing')}>
+                     Confirm &amp; Start Processing
+                   </button>
+                )}
+
+                {['pending', 'paid', 'processing'].includes(selectedOrder.status) && (
+                   <button className="neo-extruded-sm neo-interactive w-full py-4 rounded-xl text-error font-label-md font-bold" onClick={() => updateOrderStatus(selectedOrder.id, 'cancelled')}>
+                     Cancel Order
+                   </button>
+                )}
+
+                {['delivered', 'cancelled'].includes(selectedOrder.status) && (
                   <div className="text-center font-body-md text-on-surface-variant p-4 neo-recessed rounded-2xl bg-surface-container-low">
                     No actions available for current status.
                   </div>
