@@ -141,6 +141,8 @@ app.get('/api/products', async (c) => {
       isPublished: Boolean(p.is_published),
     }));
 
+    // The catalog changes rarely, so let browsers reuse it briefly instead of re-querying D1 on every page view.
+    c.header('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
     return c.json(formatted);
   } catch (err: any) {
     return c.json({ error: 'Failed to fetch products', details: err.message }, 500);

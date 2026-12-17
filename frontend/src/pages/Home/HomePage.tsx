@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useCart } from '../../contexts/CartContext';
 import { useProducts } from '../../contexts/ProductsContext';
@@ -12,9 +13,18 @@ const TESTIMONIALS = [
   { name: 'Bilal M.', date: 'Jul 2026', quote: "Best oversized tee I've bought locally. Squad Wear gets the streetwear fit right." },
 ];
 
+// The hero video is decoration. Phones, Save-Data connections and reduced-motion users get the poster image only.
+const canPlayHeroVideo = () => {
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+  return window.matchMedia('(min-width: 768px)').matches
+    && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    && !connection?.saveData;
+};
+
 export const HomePage = () => {
+  const [showHeroVideo] = useState(canPlayHeroVideo);
   const { addToCart } = useCart();
-  const { products } = useProducts();
+  const { products, loading, error } = useProducts();
 
   const categoryTiles = [
     {
@@ -38,18 +48,27 @@ export const HomePage = () => {
       <section className="relative w-full min-h-[75vh] lg:min-h-[85vh] flex items-center justify-center bg-on-surface text-surface overflow-hidden">
         {/* Background Video */}
         <div className="absolute inset-0 w-full h-full z-0 pointer-events-none overflow-hidden">
-          <video
-            autoPlay
-            loop
-            muted
-            playsInline
-            preload="auto"
-            className="w-full h-full object-cover"
-          >
-            <source src="/videos/hero.webm" type="video/webm" />
-            <source src="/videos/hero.mp4" type="video/mp4" />
-            Your browser does not support the video tag.
-          </video>
+          <img
+            src="/videos/hero-poster.jpg"
+            alt=""
+            fetchPriority="high"
+            decoding="async"
+            className="absolute inset-0 w-full h-full object-cover"
+          />
+          {showHeroVideo && (
+            <video
+              autoPlay
+              loop
+              muted
+              playsInline
+              preload="metadata"
+              poster="/videos/hero-poster.jpg"
+              className="absolute inset-0 w-full h-full object-cover"
+            >
+              <source src="/videos/hero.webm" type="video/webm" />
+              <source src="/videos/hero.mp4" type="video/mp4" />
+            </video>
+          )}
         </div>
 
         {/* Hero Content Layer */}
@@ -120,14 +139,17 @@ export const HomePage = () => {
             </Link>
           </div>
 
-          <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
-            {products.slice(0, 4).map(product => (
+          <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4 min-h-[24rem]">
+            {!loading && !error && products.slice(0, 4).map(product => (
               <ProductCard
                 key={product.id}
                 product={product}
                 onAddToCart={p => addToCart({ productId: p.id, name: p.name, price: p.price, quantity: 1 })}
               />
             ))}
+            {error && !loading && (
+              <p className="col-span-full text-center font-ui text-sm text-on-surface-variant">Couldn't load products. Try the catalog or refresh.</p>
+            )}
           </div>
         </section>
 

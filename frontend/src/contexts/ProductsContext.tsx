@@ -10,11 +10,24 @@ interface ProductsContextType {
   error: string | null;
 }
 
+const CACHE_KEY = 'squadwear_products_v1';
+
+// The last catalog we loaded, so repeat visits render straight away while a fresh copy loads in the background.
+const readCache = (): Product[] | null => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
 const ProductsContext = createContext<ProductsContextType | undefined>(undefined);
 
 export const ProductsProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [products, setProducts] = useState<Product[]>(mockProducts);
-  const [loading, setLoading] = useState(true);
+  const [cached] = useState(readCache);
+  const [products, setProducts] = useState<Product[]>(cached ?? mockProducts);
+  const [loading, setLoading] = useState(!cached);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -35,6 +48,11 @@ export const ProductsProvider: React.FC<{ children: ReactNode }> = ({ children }
       .then((data: Product[]) => {
         if (Array.isArray(data) && data.length > 0) {
           setProducts(data);
+          try {
+            localStorage.setItem(CACHE_KEY, JSON.stringify(data));
+          } catch {
+            // storage full or unavailable: skip caching
+          }
         }
       })
       .catch(err => {
