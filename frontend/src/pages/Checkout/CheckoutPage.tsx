@@ -1,8 +1,7 @@
 import { useState } from 'react';
-import { useCart } from '../../contexts/CartContext';
-import { useAuth } from '../../contexts/AuthContext';
+import { useCart, cartKey } from '../../contexts/CartContext';
 import { useProducts } from '../../contexts/ProductsContext';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { API_BASE_URL } from '../../config';
 import { Button } from '../../components/ui/Button';
 import { formatPrice } from '../../utils/format';
@@ -10,80 +9,62 @@ import { formatPrice } from '../../utils/format';
 
 export const CheckoutPage = () => {
   const { items, removeFromCart, updateQuantity, clearCart, total } = useCart();
-  const { isAuthenticated, token } = useAuth();
   const { products } = useProducts();
   const [isProcessing, setIsProcessing] = useState(false);
-  const [promoCode, setPromoCode] = useState('');
-  const [discount, setDiscount] = useState(0);
-  const navigate = useNavigate();
+  const [placedOrderId, setPlacedOrderId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [form, setForm] = useState({ name: '', email: '', phone: '', address: '', city: '' });
 
-  const handleCheckout = async () => {
+  const setField = (field: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setForm(prev => ({ ...prev, [field]: e.target.value }));
+
+  const handleCheckout = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (items.length === 0) return;
-    if (!isAuthenticated) {
-      navigate('/portal/login');
-      return;
-    }
-
+    setError(null);
     setIsProcessing(true);
     try {
-      const response = await fetch(`${API_BASE_URL}/api/checkout`, {
+      const response = await fetch(`${API_BASE_URL}/api/orders/checkout`, {
         method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: form.name.trim(),
+          customerEmail: form.email.trim(),
+          shippingAddress: { line1: form.address.trim(), city: form.city.trim(), phone: form.phone.trim() },
+          paymentMethod: 'cod',
+          items: items.map(i => ({ productId: i.productId, name: i.size ? `${i.name} (${i.size})` : i.name, quantity: i.quantity })),
+        }),
       });
-      
-      if (response.ok) {
-        const data = await response.json();
-        // Redirect to Payfast gateway
-        if (data.payfast_url && data.payment_data) {
-          const form = document.createElement('form');
-          form.method = 'POST';
-          form.action = data.payfast_url;
-          
-          for (const key in data.payment_data) {
-            const hiddenField = document.createElement('input');
-            hiddenField.type = 'hidden';
-            hiddenField.name = key;
-            hiddenField.value = data.payment_data[key];
-            form.appendChild(hiddenField);
-          }
-          
-          document.body.appendChild(form);
-          clearCart(); // Clear the local cart before going to gateway
-          form.submit();
-        } else {
-          setIsProcessing(false);
-          alert('Missing payment gateway details.');
-        }
+      const data = await response.json().catch(() => null);
+      if (response.ok && data?.orderId) {
+        clearCart();
+        setPlacedOrderId(data.orderId);
       } else {
-        const errData = await response.json().catch(() => null);
-        console.error('Checkout failed', errData);
-        alert('Checkout failed: ' + (errData?.detail || 'Unknown error'));
-        setIsProcessing(false);
+        setError(data?.error || 'Could not place your order. Please try again.');
       }
-    } catch (error) {
-      console.error('Error during checkout', error);
+    } catch {
+      setError('Network error. Please check your connection and try again.');
+    } finally {
       setIsProcessing(false);
-      alert('Network error during checkout.');
-    }
-  };
-
-  const applyPromo = () => {
-    if (promoCode.toLowerCase() === 'squad10') {
-      setDiscount(total * 0.1);
-      alert('Promo code applied: 10% off!');
-    } else {
-      alert('Invalid promo code');
     }
   };
 
   const subtotal = total;
-  const tax = (subtotal - discount) * 0.08;
-  const finalTotal = subtotal - discount + tax;
+  const finalTotal = subtotal;
 
   // Get some recommendations for 'Complete the Kit'
   const recommendations = products.slice(0, 2);
+
+  if (placedOrderId) {
+    return (
+      <main className="w-full max-w-max-width mx-auto px-margin-desktop py-24 text-center space-y-6">
+        <span className="material-symbols-outlined text-6xl text-secondary">check_circle</span>
+        <h1 className="font-headline-xl text-headline-xl text-on-surface">Order placed</h1>
+        <p className="text-on-surface-variant">Your order <span className="font-bold text-on-surface">{placedOrderId}</span> is confirmed. Pay with cash when it arrives.</p>
+        <Link to="/catalog" className="inline-block border border-outline rounded-xl px-8 py-3 font-label-md text-label-md text-secondary hover:bg-secondary hover:text-on-secondary transition-all">Continue Shopping</Link>
+      </main>
+    );
+  }
 
   return (
     <main className="w-full max-w-max-width mx-auto px-margin-desktop space-y-12 py-12">
@@ -106,9 +87,10 @@ export const CheckoutPage = () => {
           ) : (
             items.map(item => {
               const productInfo = products.find(p => p.id === item.productId);
+              const lineKey = cartKey(item);
               
               return (
-                <div key={item.productId} className="border border-outline rounded-2xl p-6 flex flex-col md:flex-row gap-6 items-center">
+                <div key={lineKey} className="border border-outline rounded-2xl p-6 flex flex-col md:flex-row gap-6 items-center">
                   <div className="w-32 h-32 border border-outline rounded-xl overflow-hidden flex-shrink-0">
                     <img className="w-full h-full object-cover" data-alt={item.name} src={productInfo?.image || ''} loading="lazy" decoding="async"/>
                   </div>
@@ -118,7 +100,7 @@ export const CheckoutPage = () => {
                         <Link to={`/catalog/${item.productId}`}>
                           <h3 className="font-headline-md text-headline-md text-on-surface hover:text-secondary transition-colors">{item.name}</h3>
                         </Link>
-                        <p className="font-body-md text-body-md text-on-surface-variant mt-1">{productInfo?.subtitle || 'Standard'}</p>
+                        <p className="font-body-md text-body-md text-on-surface-variant mt-1">{item.size ? `Size: ${item.size}` : (productInfo?.subtitle || 'Standard')}</p>
                       </div>
                       <span className="font-headline-md text-headline-md text-secondary">{formatPrice(item.price * item.quantity)}</span>
                     </div>
@@ -127,14 +109,14 @@ export const CheckoutPage = () => {
                       <div className="flex items-center gap-4">
                         <div className="flex items-center border border-outline rounded-xl px-4 py-2">
                           <button
-                            onClick={() => updateQuantity(item.productId, item.quantity - 1)}
+                            onClick={() => updateQuantity(lineKey, item.quantity - 1)}
                             className="border border-outline rounded-lg w-8 h-8 flex items-center justify-center hover:text-secondary"
                           >
                             <span className="material-symbols-outlined text-sm" data-icon="remove">remove</span>
                           </button>
                           <span className="px-6 font-label-md text-label-md">{item.quantity}</span>
                           <button
-                            onClick={() => updateQuantity(item.productId, item.quantity + 1)}
+                            onClick={() => updateQuantity(lineKey, item.quantity + 1)}
                             className="border border-outline rounded-lg w-8 h-8 flex items-center justify-center hover:text-secondary"
                           >
                             <span className="material-symbols-outlined text-sm" data-icon="add">add</span>
@@ -142,7 +124,7 @@ export const CheckoutPage = () => {
                         </div>
                       </div>
                       <button 
-                        onClick={() => removeFromCart(item.productId)}
+                        onClick={() => removeFromCart(lineKey)}
                         className="flex items-center gap-2 text-on-error hover:text-error transition-colors p-2 rounded-lg"
                       >
                         <span className="material-symbols-outlined" data-icon="delete">delete</span>
@@ -182,19 +164,9 @@ export const CheckoutPage = () => {
                 <span className="font-body-md text-body-md text-on-surface-variant">Subtotal</span>
                 <span className="font-body-md text-body-md text-on-surface font-semibold">{formatPrice(subtotal)}</span>
               </div>
-              {discount > 0 && (
-                <div className="flex justify-between items-center text-secondary">
-                  <span className="font-body-md text-body-md">Discount</span>
-                  <span className="font-body-md text-body-md font-semibold">-{formatPrice(discount)}</span>
-                </div>
-              )}
               <div className="flex justify-between items-center">
                 <span className="font-body-md text-body-md text-on-surface-variant">Shipping</span>
                 <span className="font-body-md text-body-md text-secondary font-semibold">FREE</span>
-              </div>
-              <div className="flex justify-between items-center">
-                <span className="font-body-md text-body-md text-on-surface-variant">Tax</span>
-                <span className="font-body-md text-body-md text-on-surface font-semibold">{formatPrice(tax)}</span>
               </div>
             </div>
             
@@ -205,38 +177,39 @@ export const CheckoutPage = () => {
               <span className="font-headline-md text-headline-md text-on-surface">{formatPrice(finalTotal)}</span>
             </div>
             
-            <div className="pt-4">
-              <div className="border border-outline rounded-xl p-2 flex items-center mb-6">
-                <input
-                  className="bg-transparent border-none focus:ring-0 flex-grow font-body-md text-body-md px-4 outline-none"
-                  placeholder="Promo Code"
-                  type="text"
-                  value={promoCode}
-                  onChange={(e) => setPromoCode(e.target.value)}
-                />
-                <button onClick={applyPromo} className="border border-outline rounded-lg px-6 py-2 font-label-md text-label-md text-primary hover:text-secondary transition-colors">Apply</button>
+            <form onSubmit={handleCheckout} className="pt-4 space-y-3">
+              <h3 className="font-label-md text-label-md text-on-surface uppercase tracking-wider">Delivery details</h3>
+              {([['name', 'Full name', 'text'], ['phone', 'Phone', 'tel'], ['email', 'Email (optional)', 'email'], ['address', 'Street address', 'text'], ['city', 'City', 'text']] as const).map(([field, label, type]) => (
+                <label key={field} className="block">
+                  <span className="sr-only">{label}</span>
+                  <input
+                    className="w-full border border-outline rounded-xl px-4 py-3 bg-transparent font-body-md text-body-md outline-none focus:border-secondary"
+                    placeholder={label}
+                    aria-label={label}
+                    type={type}
+                    required={field !== 'email'}
+                    value={form[field]}
+                    onChange={setField(field)}
+                  />
+                </label>
+              ))}
+              <div className="border border-outline rounded-xl p-4 flex items-center gap-3">
+                <span className="material-symbols-outlined text-secondary">payments</span>
+                <div>
+                  <p className="font-label-md text-label-md text-on-surface">Cash on Delivery</p>
+                  <p className="font-label-sm text-label-sm text-on-surface-variant">Pay in cash when your order arrives.</p>
+                </div>
               </div>
+              {error && <p role="alert" className="text-error font-label-sm text-label-sm">{error}</p>}
               <Button
                 variant="solid"
-                onClick={handleCheckout}
+                type="submit"
                 disabled={items.length === 0 || isProcessing}
                 className="w-full py-4 flex items-center justify-center gap-3"
               >
-                <span>{isProcessing ? 'Processing...' : (!isAuthenticated ? 'Log in to Checkout' : 'Proceed to Checkout')}</span>
-                {!isProcessing && <span className="material-symbols-outlined" data-icon="arrow_forward">arrow_forward</span>}
+                <span>{isProcessing ? 'Placing order...' : 'Place Order (Cash on Delivery)'}</span>
               </Button>
-            </div>
-            
-            <div className="pt-4 flex flex-col items-center gap-4">
-              <p className="font-label-sm text-label-sm text-on-surface-variant flex items-center gap-2">
-                <span className="material-symbols-outlined text-sm" data-icon="lock" style={{ fontVariationSettings: "'FILL' 1" }}>lock</span>
-                Secure 256-bit SSL encrypted payment
-              </p>
-              <div className="flex gap-4 opacity-50 grayscale">
-                <span className="material-symbols-outlined" data-icon="credit_card">credit_card</span>
-                <span className="material-symbols-outlined" data-icon="account_balance_wallet">account_balance_wallet</span>
-              </div>
-            </div>
+            </form>
           </div>
         </aside>
 

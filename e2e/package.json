@@ -1,0 +1,12 @@
+{
+  "name": "squadwear-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:api": "playwright test --project=worker-api",
+    "test:store": "playwright test --project=store-desktop --project=store-mobile",
+    "test:admin": "playwright test --project=admin"
+  },
+  "devDependencies": { "@playwright/test": "1.63.0" }
+}

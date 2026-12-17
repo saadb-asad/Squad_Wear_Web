@@ -6,12 +6,17 @@ load_dotenv(os.path.join(BASE_DIR, ".env"), override=True)
 load_dotenv(override=True)
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends, Request
+from jose import JWTError, jwt
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Dict, Any
 import asyncio
 import random
+import secrets
 import string
+import uuid
+from collections import defaultdict
 from datetime import datetime, timedelta
+from decimal import Decimal
 import resend
 
 resend.api_key = os.getenv("RESEND_API_KEY")
@@ -29,12 +34,14 @@ from fastapi.security import OAuth2PasswordRequestForm
 from backend.auth import (
     UserCreate, Token, UserResponse, OTPVerify,
     verify_password, get_password_hash, create_access_token, get_current_user,
-    get_current_internal_admin
+    get_current_internal_admin, SECRET_KEY, ALGORITHM
 )
 
 from backend.payfast_utils import generate_signature, validate_itn, PAYFAST_MERCHANT_ID, PAYFAST_MERCHANT_KEY, PAYFAST_URL
 
 app = FastAPI(title="SquadWear API")
+
+from pydantic import BaseModel
 
 # Rate Limiting Setup
 app.state.limiter = limiter
@@ -94,18 +101,27 @@ async def startup_event():
                 pass
 
     async with database.AsyncSessionLocal() as session:
+        admin_password = os.getenv("ADMIN_PASSWORD")
         result = await session.execute(select(User).where(User.email == "admin@squadattire.com"))
         admin = result.scalar_one_or_none()
-        if not admin:
-            admin = User(
-                email="admin@squadattire.com",
-                password_hash=get_password_hash("admin123"),
-                account_type="internal_admin",
-                first_name="Admin",
-                company_name="Squad Attire"
-            )
-            session.add(admin)
+        if admin_password:
+            if not admin:
+                session.add(User(
+                    email="admin@squadattire.com",
+                    password_hash=get_password_hash(admin_password),
+                    account_type="internal_admin",
+                    first_name="Admin",
+                    company_name="Squad Attire"
+                ))
+                await session.commit()
+            elif not verify_password(admin_password, admin.password_hash):
+                admin.password_hash = get_password_hash(admin_password)
+                await session.commit()
+        elif admin and verify_password("admin123", admin.password_hash):
+            # The old default password is public. Lock the account until ADMIN_PASSWORD is set.
+            admin.password_hash = get_password_hash(secrets.token_urlsafe(32))
             await session.commit()
+            print("WARNING: admin@squadattire.com used the default password. It is now locked; set ADMIN_PASSWORD to restore access.")
 
         existing_products = (await session.execute(select(Product))).scalars().all()
         if not existing_products:
@@ -153,7 +169,7 @@ async def get_products(request: Request, db: AsyncSession = Depends(get_db)):
 
 @app.get("/api/products/preview")
 @limiter.limit("60/minute")
-async def get_products_preview(request: Request, db: AsyncSession = Depends(get_db)):
+async def get_products_preview(request: Request, db: AsyncSession = Depends(get_db), admin_user: User = Depends(get_current_internal_admin)):
     result = await db.execute(select(Product).order_by(Product.display_order, Product.name))
     products = result.scalars().all()
     return [
@@ -282,45 +298,38 @@ async def publish_catalog(
     }
 
 # --- Admin Sales Summary Endpoints ---
+async def _sales_by_period(db: AsyncSession, since: datetime, key):
+    """Sum order totals per period. Grouped in Python so it works on Postgres and SQLite."""
+    result = await db.execute(select(Order.created_at, Order.total_amount).where(Order.created_at >= since))
+    totals: Dict[Any, Decimal] = defaultdict(Decimal)
+    for created_at, amount in result.all():
+        totals[key(created_at)] += Decimal(amount)
+    return sorted(totals.items())
+
 @app.get("/api/admin/sales/weekly")
 async def get_weekly_sales(db: AsyncSession = Depends(get_db), admin_user: User = Depends(get_current_internal_admin)):
     """Return total sales per day for the last 7 days."""
-    from datetime import datetime, timedelta
-    start_date = datetime.utcnow() - timedelta(days=7)
-    result = await db.execute(
-        select(
-            func.date_trunc('day', Order.created_at).label('day'),
-            func.sum(Order.total_amount).label('total')
-        ).where(Order.created_at >= start_date)
-         .group_by('day')
-         .order_by('day')
-    )
-    rows = result.all()
-    return [{"date": r.day.date().isoformat(), "total": float(r.total)} for r in rows]
+    rows = await _sales_by_period(db, datetime.utcnow() - timedelta(days=7), lambda d: d.date())
+    return [{"date": day.isoformat(), "total": float(total)} for day, total in rows]
 
 @app.get("/api/admin/sales/monthly")
 async def get_monthly_sales(db: AsyncSession = Depends(get_db), admin_user: User = Depends(get_current_internal_admin)):
     """Return total sales per month for the last 12 months."""
-    from datetime import datetime, timedelta
-    start_date = datetime.utcnow() - timedelta(days=365)
-    result = await db.execute(
-        select(
-            func.date_trunc('month', Order.created_at).label('month'),
-            func.sum(Order.total_amount).label('total')
-        ).where(Order.created_at >= start_date)
-         .group_by('month')
-         .order_by('month')
-    )
-    rows = result.all()
-    return [{"month": r.month.date().isoformat(), "total": float(r.total)} for r in rows]
+    rows = await _sales_by_period(db, datetime.utcnow() - timedelta(days=365), lambda d: d.date().replace(day=1))
+    return [{"month": month.isoformat(), "total": float(total)} for month, total in rows]
 
 # --- Updated Order Status Endpoint to support cancellation and broadcast ---
+ORDER_STATUSES = {"pending", "paid", "processing", "shipped", "delivered", "cancelled"}
+
 @app.put("/api/orders/{order_id}/status")
+@limiter.limit("10/minute")
 async def update_order_status(request: Request, order_id: str, status: str, current_user: User = Depends(get_current_internal_admin), db: AsyncSession = Depends(get_db)):
+    if status not in ORDER_STATUSES:
+        raise HTTPException(status_code=400, detail=f"Invalid status. Use one of: {', '.join(sorted(ORDER_STATUSES))}")
     result = await db.execute(select(Order).options(selectinload(Order.user)).where(Order.id == order_id))
     order = result.scalar_one_or_none()
     if not order:
-        return {"error": "Order not found"}
+        raise HTTPException(status_code=404, detail="Order not found")
     order.status = status
     customer = order.user.email if order.user else None
     await db.commit()
@@ -361,7 +370,8 @@ async def register(user: UserCreate, db: AsyncSession = Depends(get_db)):
     return db_user
 
 @app.post("/api/auth/login")
-async def login(form_data: OAuth2PasswordRequestForm = Depends(), db: AsyncSession = Depends(get_db)):
+@limiter.limit("10/minute")
+async def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(User).where(User.email == form_data.username))
     user = result.scalar_one_or_none()
     if not user or not verify_password(form_data.password, user.password_hash):
@@ -393,16 +403,28 @@ async def login(form_data: OAuth2PasswordRequestForm = Depends(), db: AsyncSessi
     
     return {"require_otp": True, "email": user.email}
 
+MAX_OTP_ATTEMPTS = 5
+otp_failures: Dict[str, int] = defaultdict(int)
+
 @app.post("/api/auth/verify-otp", response_model=Token)
-async def verify_otp(otp_data: OTPVerify, db: AsyncSession = Depends(get_db)):
+@limiter.limit("10/minute")
+async def verify_otp(request: Request, otp_data: OTPVerify, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(User).where(User.email == otp_data.email))
     user = result.scalar_one_or_none()
     
     if not user or not user.otp_code:
         raise HTTPException(status_code=400, detail="Invalid OTP or user")
         
-    if user.otp_code != otp_data.otp_code:
+    if not secrets.compare_digest(user.otp_code, otp_data.otp_code):
+        otp_failures[user.email] += 1
+        if otp_failures[user.email] >= MAX_OTP_ATTEMPTS:
+            # Too many wrong guesses: burn the code so the user has to log in again.
+            user.otp_code = None
+            user.otp_expires_at = None
+            otp_failures.pop(user.email, None)
+            await db.commit()
         raise HTTPException(status_code=400, detail="Incorrect OTP")
+    otp_failures.pop(user.email, None)
         
     if not user.otp_expires_at or datetime.utcnow() > user.otp_expires_at:
         raise HTTPException(status_code=400, detail="OTP has expired")
@@ -424,7 +446,6 @@ async def read_users_me(current_user: User = Depends(get_current_user)):
 # async def get_products(request: Request, db: AsyncSession = Depends(get_db)):
 
 
-from pydantic import BaseModel
 class UserUpdate(BaseModel):
     first_name: str
     company_name: str | None = None
@@ -511,30 +532,20 @@ async def get_my_orders(request: Request, current_user: User = Depends(get_curre
         })
     return formatted_orders
 
-@app.put("/api/orders/{order_id}/status")
-@limiter.limit("10/minute")
-async def update_order_status(request: Request, order_id: str, status: str, current_user: User = Depends(get_current_internal_admin), db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Order).where(Order.id == order_id))
-    order = result.scalar_one_or_none()
-    
-    if not order:
-        return {"error": "Order not found"}
-        
-    order.status = status
-    await db.commit()
-    
-    # Broadcast the change via WebSockets
-    await manager.broadcast({
-        "type": "ORDER_UPDATED",
-        "order_id": order_id,
-        "status": status,
-        "timestamp": datetime.utcnow().isoformat()
-    })
-    
-    return {"id": order.id, "status": order.status}
-
 @app.websocket("/ws/admin")
-async def websocket_endpoint(websocket: WebSocket):
+async def websocket_endpoint(websocket: WebSocket, token: str = ""):
+    email = None
+    try:
+        email = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM]).get("sub")
+    except JWTError:
+        pass
+    user = None
+    if email:
+        async with database.AsyncSessionLocal() as session:
+            user = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
+    if not user or user.account_type != "internal_admin":
+        await websocket.close(code=1008)
+        return
     await manager.connect(websocket)
     try:
         while True:
@@ -542,15 +553,45 @@ async def websocket_endpoint(websocket: WebSocket):
     except WebSocketDisconnect:
         manager.disconnect(websocket)
 
+class CheckoutItem(BaseModel):
+    productId: str
+    quantity: int
+
+class CheckoutRequest(BaseModel):
+    items: List[CheckoutItem]
+
 @app.post("/api/checkout")
 @limiter.limit("5/minute")
-async def create_checkout(request: Request, current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    # This is a simplified checkout. In reality, you'd receive cart items in the request body.
-    # We will use the authenticated user instead of a dummy user.
+async def create_checkout(request: Request, cart: CheckoutRequest | None = None, current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     user = current_user
+    if cart is None or not cart.items:
+        raise HTTPException(status_code=400, detail="Cart is empty")
 
-    order = Order(user_id=user.id, total_amount=150.00, status="pending")
+    # Price everything from the database; never trust amounts from the browser.
+    quantities: Dict[str, int] = defaultdict(int)
+    for item in cart.items:
+        if item.quantity < 1 or item.quantity > 99:
+            raise HTTPException(status_code=400, detail="Invalid quantity")
+        quantities[item.productId] += item.quantity
+
+    result = await db.execute(select(Product).where(Product.id.in_(quantities), Product.is_published == True))
+    products = {p.id: p for p in result.scalars().all()}
+    total = Decimal("0")
+    lines = []
+    for product_id, quantity in quantities.items():
+        product = products.get(product_id)
+        if not product:
+            raise HTTPException(status_code=400, detail=f"Unknown product: {product_id}")
+        if quantity > product.inventory_count:
+            raise HTTPException(status_code=400, detail=f"Not enough stock for {product.name}")
+        total += Decimal(product.price) * quantity
+        lines.append((product, quantity))
+
+    order = Order(user_id=user.id, total_amount=total, status="pending")
     db.add(order)
+    await db.flush()
+    for product, quantity in lines:
+        db.add(OrderItem(order_id=order.id, product_id=product.id, quantity=quantity, price_at_purchase=product.price))
     await db.commit()
     await db.refresh(order)
 
@@ -579,9 +620,7 @@ async def payfast_itn(request: Request, db: AsyncSession = Depends(get_db)):
     form_data = await request.form()
     data_dict = dict(form_data)
     
-    client_host = request.client.host if request.client else ""
-    
-    is_valid = await validate_itn(data_dict, client_host)
+    is_valid = await validate_itn(data_dict)
     if not is_valid:
         return Response(status_code=400, content="Invalid ITN")
         

@@ -8,7 +8,16 @@ CREATE TABLE IF NOT EXISTS users (
     account_type TEXT NOT NULL DEFAULT 'customer',
     first_name TEXT,
     company_name TEXT,
+    otp_code TEXT,
+    otp_expires_at TEXT,
+    otp_attempts INTEGER NOT NULL DEFAULT 0,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS rate_limits (
+    key TEXT PRIMARY KEY,
+    bucket INTEGER NOT NULL,
+    count INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS products (
